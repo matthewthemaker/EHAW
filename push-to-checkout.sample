@@ -1,0 +1,35 @@
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_health_check():
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "healthy"}
+
+
+def test_process_state_returns_full_response_shape():
+    payload = {
+        "heart_rate": 95.0,
+        "hrv_ms": 30.0,
+        "skin_temp_c": 33.0,
+        "galvanic_skin_response_us": 4.0,
+    }
+    response = client.post("/api/v1/process-state", json=payload)
+    assert response.status_code == 200
+
+    body = response.json()
+    assert "timestamp" in body
+    assert body["biometrics"] == payload
+    assert set(body["emotion"].keys()) == {"valence", "arousal", "dominance", "primary_label"}
+    assert set(body["acoustic_targets"].keys()) == {
+        "bpm", "musical_key", "scale_type", "dynamics_db", "isochronic_pulse_hz"
+    }
+
+
+def test_process_state_rejects_invalid_payload():
+    response = client.post("/api/v1/process-state", json={"heart_rate": -10.0})
+    assert response.status_code == 422

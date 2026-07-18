@@ -1,0 +1,88 @@
+"""
+app.schemas.models
+===================
+Pydantic v2 schemas for the EHAW pipeline: raw biometric ingestion,
+the derived VAD emotional state, the synthesized acoustic therapy
+targets, and the composite response returned by the API.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class BiometricPayload(BaseModel):
+    """
+    Raw physiological telemetry as reported by a wearable / sensor stream.
+
+    Attributes:
+        heart_rate: Beats per minute. Typical resting adult range 40-180.
+        hrv_ms: Heart-rate variability (RMSSD), in milliseconds. Higher
+            values generally indicate a more relaxed autonomic state.
+        skin_temp_c: Peripheral (wrist/finger) skin temperature in Celsius.
+        galvanic_skin_response_us: Electrodermal activity in microsiemens
+            (µS). Rises with sympathetic arousal (sweat gland activity).
+    """
+
+    heart_rate: float = Field(..., gt=0, le=250, description="Beats per minute")
+    hrv_ms: float = Field(..., ge=0, le=300, description="HRV (RMSSD) in milliseconds")
+    skin_temp_c: float = Field(..., ge=20.0, le=42.0, description="Peripheral skin temperature, Celsius")
+    galvanic_skin_response_us: float = Field(..., ge=0, le=50, description="Electrodermal activity, microsiemens")
+
+
+class EmotionalState(BaseModel):
+    """
+    A point in continuous Valence-Arousal-Dominance (VAD) space, together
+    with the closest named affective label for human-readable display.
+
+    Attributes:
+        valence: Pleasure axis, [-1.0, 1.0]. Negative = unpleasant.
+        arousal: Activation axis, [-1.0, 1.0]. Negative = low energy/calm.
+        dominance: Control axis, [-1.0, 1.0]. Negative = low sense of control.
+        primary_label: Nearest named emotion in the active lexicon
+            (e.g. "Calm", "Anxious", "Fatigued", "Excited").
+    """
+
+    valence: float = Field(..., ge=-1.0, le=1.0)
+    arousal: float = Field(..., ge=-1.0, le=1.0)
+    dominance: float = Field(..., ge=-1.0, le=1.0)
+    primary_label: str
+
+
+class AcousticParameters(BaseModel):
+    """
+    A synthesized music-therapy target profile intended to guide the
+    listener's autonomic nervous system toward a calmer / more resourced
+    state (adaptive entrainment).
+
+    Attributes:
+        bpm: Target tempo in beats per minute.
+        musical_key: Target tonal center, e.g. "C", "G", "A".
+        scale_type: Target mode/scale, e.g. "Major", "Minor", "Lydian",
+            "Phrygian".
+        dynamics_db: Target loudness in dBFS (negative values; closer to
+            0 is louder).
+        isochronic_pulse_hz: Target isochronic tone pulse frequency in Hz,
+            chosen to sit within a brainwave-entrainment band appropriate
+            to the current recovery step (e.g. ~8-12 Hz alpha for calm
+            focus, ~4-7 Hz theta for deep relaxation).
+    """
+
+    bpm: int = Field(..., ge=30, le=200)
+    musical_key: str
+    scale_type: str
+    dynamics_db: float
+    isochronic_pulse_hz: float = Field(..., ge=0.5, le=40.0)
+
+
+class EHAWResponse(BaseModel):
+    """
+    The full API response: a timestamped snapshot of the biometric input,
+    the derived emotional state, and the resulting acoustic therapy
+    targets.
+    """
+
+    timestamp: str
+    biometrics: BiometricPayload
+    emotion: EmotionalState
+    acoustic_targets: AcousticParameters

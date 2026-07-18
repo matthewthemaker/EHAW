@@ -1,0 +1,112 @@
+# EHAW — Emotional Health Assistant for Wellness
+
+A biometric-affective wellness platform. EHAW reads streaming physiological
+telemetry (heart rate, HRV, skin temperature, GSR), maps it into a
+continuous Valence-Arousal-Dominance (VAD) emotional vector, and calculates
+an adaptive music-therapy acoustic profile intended to guide autonomic
+nervous system recovery.
+
+> EHAW is a wellness/relaxation aid, not a diagnostic or medical device,
+> and makes no clinical claims.
+
+## Architecture
+
+Decoupled two-service architecture:
+
+- **`backend/`** — Python 3.11+ FastAPI service. Owns the affective
+  calculation engine (`GEALAffectiveSpace`) and exposes a REST API.
+- **`frontend/`** — Next.js 14 / React 18 / TypeScript, mobile-first,
+  styled with Tailwind CSS. Designed to be wrapped by Capacitor or React
+  Native later without restructuring.
+
+```
+ehaw/
+├── backend/
+│   ├── app/
+│   │   ├── schemas/models.py    # Pydantic v2 request/response schemas
+│   │   ├── engine/affective.py  # GEALAffectiveSpace: VAD + acoustic synthesis
+│   │   └── main.py              # FastAPI app + routes
+│   ├── tests/
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── BioDashboard.tsx   # 4-card biometric grid
+│   │   │   └── AudioTherapy.tsx   # acoustic target dashboard + BPM-synced pulse
+│   │   ├── pages/index.tsx        # simulated stream + live backend sync
+│   │   └── types/ehaw.ts          # TS mirrors of the Pydantic schemas
+│   └── package.json
+└── .github/workflows/ci.yml       # backend pytest + frontend typecheck/build
+```
+
+## Backend — run it
+
+```bash
+cd backend
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+PYTHONPATH=. uvicorn app.main:app --reload
+```
+
+- API docs: http://localhost:8000/docs
+- Health check: `GET http://localhost:8000/health`
+- Main route: `POST http://localhost:8000/api/v1/process-state`
+
+Example request:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/process-state \
+  -H "Content-Type: application/json" \
+  -d '{"heart_rate": 95, "hrv_ms": 30, "skin_temp_c": 33.0, "galvanic_skin_response_us": 4.0}'
+```
+
+Run tests:
+
+```bash
+cd backend
+PYTHONPATH=. pytest -v
+```
+
+## Frontend — run it
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:3000. The dashboard simulates a live wearable
+stream (a bounded random walk around resting biometrics, refreshed every
+3 seconds) and POSTs each sample to the backend at
+`http://localhost:8000/api/v1/process-state`, rendering the returned
+emotional state and acoustic therapy targets. Start the backend first,
+or the dashboard will show a connection-error banner until it's reachable.
+
+Type-check / build:
+
+```bash
+npm run typecheck
+npm run build
+```
+
+## The engine, in brief
+
+1. **`map_biometrics_to_vad`** — weighted threshold deltas against resting
+   baselines (HR 70 bpm, HRV 50 ms, skin temp 33.5°C, GSR 2.0 µS) produce
+   a VAD coordinate; the nearest lexicon entry (Calm, Anxious, Fatigued,
+   Excited, etc. — extensible at runtime via `teach_custom_emotion`) is
+   resolved by Euclidean distance for a human-readable label.
+2. **`synthesize_acoustic_profile`** — an "Isochronic Shift" algorithm:
+   - **Stressed** (high arousal, low valence): steps tempo 15% of the way
+     down from the current arousal-implied tempo toward a 60 bpm recovery
+     baseline, and moves one rung up a Phrygian → Minor → Major → Lydian
+     recovery ladder.
+   - **Fatigued** (low arousal, non-positive valence): gently lifts tempo
+     and pulse above resting to re-energize without over-stimulating,
+     targeting a stable Major key and a restorative ~6 Hz theta pulse.
+   - **Calm/positive**: holds tempo near baseline, targets the grounding
+     (Major/Lydian) end of the ladder directly, with soft dynamics.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,111 @@
+from app.engine.affective import GEALAffectiveSpace
+from app.schemas.models import BiometricPayload
+
+
+def test_resting_baseline_reads_as_calm_or_relaxed():
+    engine = GEALAffectiveSpace()
+    payload = BiometricPayload(
+        heart_rate=70.0, hrv_ms=50.0, skin_temp_c=33.5, galvanic_skin_response_us=2.0
+    )
+    state = engine.map_biometrics_to_vad(payload)
+    assert abs(state.valence) < 0.15
+    assert abs(state.arousal) < 0.15
+    assert state.primary_label in {"Neutral", "Calm", "Relaxed", "Content"}
+
+
+def test_stress_signature_raises_arousal_and_lowers_valence():
+    engine = GEALAffectiveSpace()
+    payload = BiometricPayload(
+        heart_rate=130.0, hrv_ms=15.0, skin_temp_c=32.0, galvanic_skin_response_us=8.0
+    )
+    state = engine.map_biometrics_to_vad(payload)
+    assert state.arousal > 0.3
+    assert state.valence < 0.0
+    assert state.primary_label in {"Anxious", "Stressed"}
+
+
+def test_fatigue_signature_low_arousal_low_valence():
+    engine = GEALAffectiveSpace()
+    payload = BiometricPayload(
+        heart_rate=55.0, hrv_ms=20.0, skin_temp_c=32.5, galvanic_skin_response_us=1.0
+    )
+    state = engine.map_biometrics_to_vad(payload)
+    assert state.arousal < 0.0
+
+
+def test_teach_custom_emotion_is_findable_as_nearest():
+    engine = GEALAffectiveSpace()
+    engine.teach_custom_emotion("euphoric", 1.0, 1.0, 1.0)
+    assert "euphoric" in engine.lexicon
+    label = engine._nearest_label((0.95, 0.95, 0.95))
+    assert label == "Euphoric"
+
+
+def test_teach_custom_emotion_clamps_out_of_range_values():
+    engine = GEALAffectiveSpace()
+    engine.teach_custom_emotion("overload", 5.0, -5.0, 3.0)
+    v, a, d = engine.lexicon["overload"]
+    assert v == 1.0
+    assert a == -1.0
+    assert d == 1.0
+
+
+def test_teach_custom_emotion_rejects_empty_name():
+    engine = GEALAffectiveSpace()
+    try:
+        engine.teach_custom_emotion("   ", 0.0, 0.0, 0.0)
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+
+
+def test_stress_profile_steps_bpm_down_from_entrained_tempo():
+    engine = GEALAffectiveSpace()
+    payload = BiometricPayload(
+        heart_rate=140.0, hrv_ms=12.0, skin_temp_c=31.5, galvanic_skin_response_us=9.0
+    )
+    state = engine.map_biometrics_to_vad(payload)
+    profile = engine.synthesize_acoustic_profile(state)
+
+    entrained_bpm = 60.0 + state.arousal * 40.0
+    assert profile.bpm < entrained_bpm
+    assert profile.bpm > 60  # stepped toward, but not all the way to, baseline
+    assert profile.scale_type in {"Minor", "Major"}  # moved up one rung from Phrygian/Minor
+
+
+def test_calm_profile_targets_grounding_scale_and_soft_dynamics():
+    engine = GEALAffectiveSpace()
+    payload = BiometricPayload(
+        heart_rate=65.0, hrv_ms=60.0, skin_temp_c=34.0, galvanic_skin_response_us=1.5
+    )
+    state = engine.map_biometrics_to_vad(payload)
+    profile = engine.synthesize_acoustic_profile(state)
+
+    assert profile.scale_type in {"Major", "Lydian"}
+    assert profile.dynamics_db <= -14.0
+
+
+def test_fatigue_profile_uses_theta_pulse_and_major_scale():
+    engine = GEALAffectiveSpace()
+    payload = BiometricPayload(
+        heart_rate=40.0, hrv_ms=55.0, skin_temp_c=32.0, galvanic_skin_response_us=1.0
+    )
+    state = engine.map_biometrics_to_vad(payload)
+    assert state.arousal < -0.3  # sanity check we actually hit the fatigue branch
+
+    profile = engine.synthesize_acoustic_profile(state)
+    assert profile.scale_type == "Major"
+    assert profile.isochronic_pulse_hz < 8.0
+
+
+def test_acoustic_parameters_always_within_declared_bounds():
+    engine = GEALAffectiveSpace()
+    extreme_payload = BiometricPayload(
+        heart_rate=200.0, hrv_ms=1.0, skin_temp_c=28.0, galvanic_skin_response_us=20.0
+    )
+    state = engine.map_biometrics_to_vad(extreme_payload)
+    profile = engine.synthesize_acoustic_profile(state)
+
+    assert 30 <= profile.bpm <= 200
+    assert 0.5 <= profile.isochronic_pulse_hz <= 40.0
+    assert -40.0 <= profile.dynamics_db <= -3.0

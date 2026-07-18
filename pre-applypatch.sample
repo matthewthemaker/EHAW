@@ -1,0 +1,64 @@
+"""
+app.main
+========
+FastAPI entrypoint for Project EHAW. Exposes a health check and the
+primary biometric-processing pipeline route.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.engine.affective import GEALAffectiveSpace
+from app.schemas.models import BiometricPayload, EHAWResponse
+
+app = FastAPI(
+    title="EHAW — Emotional Health Assistant for Wellness",
+    description=(
+        "Biometric-affective wellness platform: maps streaming physiological "
+        "data into a continuous VAD emotional vector and synthesizes adaptive "
+        "music-therapy acoustic profiles."
+    ),
+    version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*", "http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# A single shared engine instance for the process. Because
+# teach_custom_emotion() mutates in-memory state, in a multi-worker
+# deployment this should move behind a shared store (Redis, DB) per-user;
+# for a single-process dev/demo server this in-memory instance is fine.
+engine = GEALAffectiveSpace()
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    """Liveness/readiness probe."""
+    return {"status": "healthy"}
+
+
+@app.post("/api/v1/process-state", response_model=EHAWResponse)
+async def process_state(payload: BiometricPayload) -> EHAWResponse:
+    """
+    Ingest a biometric telemetry sample, run it through the affective
+    engine, and return the derived emotional state alongside the
+    synthesized music-therapy acoustic targets.
+    """
+    emotion = engine.map_biometrics_to_vad(payload)
+    acoustic_targets = engine.synthesize_acoustic_profile(emotion)
+
+    return EHAWResponse(
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        biometrics=payload,
+        emotion=emotion,
+        acoustic_targets=acoustic_targets,
+    )

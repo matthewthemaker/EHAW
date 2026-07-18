@@ -1,0 +1,235 @@
+"""
+app.engine.affective
+=====================
+GEALAffectiveSpace: the core calculation engine for Project EHAW.
+
+Converts raw biometric telemetry into a continuous Valence-Arousal-
+Dominance (VAD) coordinate, resolves the nearest named affective label,
+and synthesizes an adaptive music-therapy acoustic profile using an
+"Isochronic Shift" algorithm that steps tempo, mode, and pulse frequency
+from the subject's current arousal state toward a calmer recovery target.
+
+This module performs deterministic, threshold-based signal processing.
+It is a wellness/relaxation aid, not a diagnostic or medical device, and
+makes no clinical claims.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, Tuple
+
+from app.schemas.models import AcousticParameters, BiometricPayload, EmotionalState
+
+VADCoordinate = Tuple[float, float, float]
+
+
+def _clamp(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
+    """Clamp a scalar into [lo, hi]."""
+    return max(lo, min(hi, x))
+
+
+class GEALAffectiveSpace:
+    """
+    Holds the active VAD lexicon and performs biometric-to-emotion and
+    emotion-to-acoustic-profile transformations.
+    """
+
+    # -- physiological baselines (approximate resting adult norms) --------
+    # These represent a calm, seated resting state and are the zero-point
+    # against which incoming telemetry deltas are measured.
+    HR_BASELINE_BPM: float = 70.0
+    HRV_BASELINE_MS: float = 50.0
+    SKIN_TEMP_BASELINE_C: float = 33.5
+    GSR_BASELINE_US: float = 2.0
+
+    # -- acoustic recovery ladder -------------------------------------------
+    # Ordered from most tense/minor to most grounding/major. The isochronic
+    # shift algorithm steps one rung toward the "Lydian" end as the subject
+    # recovers.
+    _SCALE_LADDER = ["Phrygian", "Minor", "Major", "Lydian"]
+    _KEY_FOR_SCALE: Dict[str, str] = {
+        "Phrygian": "E",
+        "Minor": "A",
+        "Major": "G",
+        "Lydian": "C",
+    }
+
+    _RECOVERY_BPM: float = 60.0
+    _ENTRAINMENT_BASE_BPM: float = 60.0
+    _ALPHA_PULSE_HZ: float = 10.0  # calm-focus brainwave band center
+
+    def __init__(self) -> None:
+        # Core lexicon: name -> (valence, arousal, dominance).
+        self.lexicon: Dict[str, VADCoordinate] = {
+            "calm": (0.50, -0.40, 0.30),
+            "relaxed": (0.55, -0.55, 0.35),
+            "content": (0.60, -0.20, 0.40),
+            "neutral": (0.00, 0.00, 0.00),
+            "anxious": (-0.60, 0.70, -0.50),
+            "stressed": (-0.70, 0.75, -0.60),
+            "fatigued": (-0.30, -0.70, -0.60),
+            "excited": (0.70, 0.80, 0.50),
+        }
+
+    # -- learning -----------------------------------------------------------
+
+    def teach_custom_emotion(self, name: str, v: float, a: float, d: float) -> None:
+        """
+        Dynamically append (or overwrite) an entry in the active lexicon
+        at runtime, so the label space can be personalized per-user.
+
+        Args:
+            name: Emotion label (case-insensitive, stored lowercase).
+            v: Valence, clamped to [-1.0, 1.0].
+            a: Arousal, clamped to [-1.0, 1.0].
+            d: Dominance, clamped to [-1.0, 1.0].
+        """
+        key = name.strip().lower()
+        if not key:
+            raise ValueError("Emotion name must be non-empty")
+        self.lexicon[key] = (_clamp(v), _clamp(a), _clamp(d))
+
+    # -- biometrics -> VAD ----------------------------------------------------
+
+    def map_biometrics_to_vad(self, payload: BiometricPayload) -> EmotionalState:
+        """
+        Map raw biometric telemetry to a VAD coordinate using deterministic,
+        weighted threshold deltas against resting baselines, then resolve
+        the nearest named label via Euclidean distance.
+
+        Signal logic:
+            * Elevated heart rate (hr_delta > 0) and/or a dropping HRV
+              (hrv_delta > 0 means HRV fell below baseline) both push
+              arousal up.
+            * A dropping HRV and an elevated heart rate both pull valence
+              down (the classic sympathetic-stress signature).
+            * A dropping HRV and rising GSR both pull dominance down
+              (feeling less in control of one's own state); warmer skin
+              (a parasympathetic/vasodilation signal) nudges dominance
+              and valence back up.
+
+        Args:
+            payload: The incoming BiometricPayload.
+
+        Returns:
+            EmotionalState with clamped VAD coordinates and the nearest
+            lexicon label.
+        """
+        hr_delta = (payload.heart_rate - self.HR_BASELINE_BPM) / self.HR_BASELINE_BPM
+        hrv_delta = (self.HRV_BASELINE_MS - payload.hrv_ms) / self.HRV_BASELINE_MS
+        gsr_delta = (payload.galvanic_skin_response_us - self.GSR_BASELINE_US) / self.GSR_BASELINE_US
+        temp_delta = (payload.skin_temp_c - self.SKIN_TEMP_BASELINE_C) / self.SKIN_TEMP_BASELINE_C
+
+        arousal = _clamp(0.50 * hr_delta + 0.30 * hrv_delta + 0.20 * gsr_delta)
+        valence = _clamp(-0.50 * hrv_delta - 0.30 * hr_delta + 0.20 * temp_delta)
+        dominance = _clamp(-0.40 * hrv_delta - 0.20 * gsr_delta + 0.30 * temp_delta)
+
+        label = self._nearest_label((valence, arousal, dominance))
+
+        return EmotionalState(
+            valence=valence,
+            arousal=arousal,
+            dominance=dominance,
+            primary_label=label,
+        )
+
+    def _nearest_label(self, coordinate: VADCoordinate) -> str:
+        """Return the lexicon key whose VAD point is closest (Euclidean) to `coordinate`."""
+        v, a, d = coordinate
+        best_name = "neutral"
+        best_distance = math.inf
+        for name, (lv, la, ld) in self.lexicon.items():
+            distance = math.sqrt((v - lv) ** 2 + (a - la) ** 2 + (d - ld) ** 2)
+            if distance < best_distance:
+                best_distance = distance
+                best_name = name
+        return best_name.capitalize()
+
+    # -- VAD -> acoustic profile ---------------------------------------------
+
+    def synthesize_acoustic_profile(self, state: EmotionalState) -> AcousticParameters:
+        """
+        Translate a VAD emotional state into an adaptive music-therapy
+        target profile using an "Isochronic Shift" algorithm.
+
+        Algorithm:
+            1. Estimate the tempo an entrained listener's physiology is
+               currently implying (`entrained_bpm`), scaled from arousal
+               around a calm baseline of 60 BPM.
+            2. If the subject is in a stress signature (high arousal AND
+               low valence): compute a target BPM that has stepped 15%
+               of the way down from the current entrained tempo toward
+               the 60 BPM recovery baseline (a gentle, non-jarring pull
+               down rather than an abrupt jump), and select a target
+               scale/key one rung up the recovery ladder
+               (Phrygian -> Minor -> Major -> Lydian) from wherever the
+               current valence places them, per treatment step.
+            3. If the subject is in a fatigue signature (low arousal AND
+               not particularly positive valence): gently lift tempo and
+               pulse slightly above resting to re-energize, without
+               overshooting into stimulation.
+            4. Otherwise (calm/positive), hold a gentle tempo near
+               baseline and target the upper (Major/Lydian) end of the
+               recovery ladder directly, with softer dynamics.
+            5. The isochronic pulse frequency is likewise stepped from
+               the arousal-implied band toward the 10 Hz alpha
+               (calm-focus) center; low-arousal/fatigued states are
+               instead nudged toward a slower theta-band pulse to avoid
+               over-stimulating an already depleted listener.
+
+        Args:
+            state: The current EmotionalState.
+
+        Returns:
+            AcousticParameters describing the next music-therapy target.
+        """
+        is_stressed = state.arousal > 0.3 and state.valence < -0.1
+        is_fatigued = state.arousal < -0.3 and state.valence < 0.2
+
+        entrained_bpm = self._ENTRAINMENT_BASE_BPM + state.arousal * 40.0
+
+        if is_stressed:
+            step_down_fraction = 0.15
+            target_bpm = entrained_bpm - (entrained_bpm - self._RECOVERY_BPM) * step_down_fraction
+            current_rung = self._ladder_index_for_valence(state.valence)
+            target_rung = min(current_rung + 1, len(self._SCALE_LADDER) - 1)
+            scale_type = self._SCALE_LADDER[target_rung]
+            dynamics_db = -14.0 - (state.arousal * 6.0)  # louder tension pulled down toward moderate
+            pulse_hz = self._ALPHA_PULSE_HZ + (state.arousal - 0.3) * 4.0
+        elif is_fatigued:
+            # Depleted, low-energy, unpleasant: gently lift tempo/pulse
+            # slightly above resting to re-energize without overshooting
+            # into stimulation, and land on a warm, stable Major target.
+            target_bpm = self._RECOVERY_BPM + 8.0
+            scale_type = "Major"
+            dynamics_db = -20.0
+            pulse_hz = 6.0  # theta band: restorative, low-stimulation
+        else:
+            # Calm / positive / neutral: hold near baseline, aim for the
+            # grounding end of the ladder directly, keep dynamics soft.
+            target_bpm = self._ENTRAINMENT_BASE_BPM + state.arousal * 15.0
+            current_rung = self._ladder_index_for_valence(state.valence)
+            scale_type = self._SCALE_LADDER[max(current_rung, 2)]  # floor at Major
+            dynamics_db = -24.0 + state.arousal * 4.0
+            pulse_hz = self._ALPHA_PULSE_HZ + state.arousal * 2.0
+
+        musical_key = self._KEY_FOR_SCALE[scale_type]
+
+        return AcousticParameters(
+            bpm=int(round(_clamp(target_bpm, 30.0, 200.0))),
+            musical_key=musical_key,
+            scale_type=scale_type,
+            dynamics_db=round(_clamp(dynamics_db, -40.0, -3.0), 1),
+            isochronic_pulse_hz=round(_clamp(pulse_hz, 0.5, 40.0), 2),
+        )
+
+    def _ladder_index_for_valence(self, valence: float) -> int:
+        """Bucket the current valence into a rung on the tension->grounding scale ladder."""
+        if valence < -0.5:
+            return 0  # Phrygian: most tense
+        if valence < -0.1:
+            return 1  # Minor
+        if valence < 0.4:
+            return 2  # Major
+        return 3  # Lydian: most grounded/bright

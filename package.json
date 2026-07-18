@@ -1,0 +1,65 @@
+import React, { useMemo } from "react";
+import type { AcousticParameters } from "@/types/ehaw";
+
+interface AudioTherapyProps {
+  acousticTargets: AcousticParameters;
+}
+
+export default function AudioTherapy({ acousticTargets }: AudioTherapyProps): JSX.Element {
+  // One full pulse cycle = one beat. Duration in seconds = 60 / bpm.
+  // Interpolated directly into the inline style so it stays in sync with
+  // whatever bpm the engine computes on each poll, without touching the
+  // Tailwind config at build time.
+  const beatDurationSeconds = useMemo(() => {
+    const safeBpm = Math.max(acousticTargets.bpm, 1);
+    return (60 / safeBpm).toFixed(3);
+  }, [acousticTargets.bpm]);
+
+  return (
+    <div className="rounded-xl border border-slate-700 bg-slate-900/60 p-6 shadow-sm">
+      <h2 className="text-sm font-medium uppercase tracking-wide text-slate-400">
+        Adaptive Music Therapy Target
+      </h2>
+
+      <div className="mt-4 flex items-center gap-6">
+        <div className="relative flex h-20 w-20 shrink-0 items-center justify-center">
+          <span
+            className="absolute inline-flex h-16 w-16 animate-pulse-scale rounded-full bg-cyan-500/40"
+            style={{ animationDuration: `${beatDurationSeconds}s` }}
+            aria-hidden="true"
+          />
+          <span className="relative inline-flex h-10 w-10 rounded-full bg-cyan-400" />
+        </div>
+
+        <dl className="grid flex-1 grid-cols-2 gap-x-6 gap-y-3 text-sm">
+          <div>
+            <dt className="text-slate-400">Tempo</dt>
+            <dd className="text-lg font-semibold text-slate-100">
+              {acousticTargets.bpm} <span className="text-sm font-normal text-slate-400">bpm</span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-400">Key / Scale</dt>
+            <dd className="text-lg font-semibold text-slate-100">
+              {acousticTargets.musical_key} {acousticTargets.scale_type}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-400">Dynamics</dt>
+            <dd className="text-lg font-semibold text-slate-100">
+              {acousticTargets.dynamics_db.toFixed(1)}{" "}
+              <span className="text-sm font-normal text-slate-400">dB</span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-400">Isochronic Pulse</dt>
+            <dd className="text-lg font-semibold text-slate-100">
+              {acousticTargets.isochronic_pulse_hz.toFixed(2)}{" "}
+              <span className="text-sm font-normal text-slate-400">Hz</span>
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+  );
+}
